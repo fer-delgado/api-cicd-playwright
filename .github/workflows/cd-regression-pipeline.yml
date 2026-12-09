@@ -1,0 +1,55 @@
+name: "CI - PR Smoke Gate"
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+
+# Si un dev sube 3 commits seguidos en 1 minuto al mismo PR,
+# cancela las ejecuciones viejas y solo corre la más reciente (ahorra minutos de CI)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke-tests:
+    name: "Run @smoke API Tests"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: "1. Descargar el código del repositorio"
+        uses: actions/checkout@v4
+
+      - name: "2. Instalar Node.js y cachear npm"
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: "3. Instalar dependencias exactas (npm ci)"
+        run: npm ci
+
+      - name: "4. Ejecutar Smoke Tests"
+        env:
+          # Mapeamos Variables y Secrets del repositorio al entorno del runner
+          BASE_URL: ${{ vars.BASE_URL }}
+          BOOKER_USERNAME: ${{ secrets.BOOKER_USERNAME }}
+          BOOKER_PASSWORD: ${{ secrets.BOOKER_PASSWORD }}
+        run: npm run test:smoke
+
+      - name: "5. Publicar resumen en GitHub Actions"
+        if: always()
+        run: |
+          echo "### ⚡ Smoke API Gate" >> $GITHUB_STEP_SUMMARY
+          echo "- **Branch:** ${{ github.ref_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Target API:** ${{ vars.BASE_URL }}" >> $GITHUB_STEP_SUMMARY
+
+      - name: "6. Guardar reporte HTML como Artifact"
+        if: always() # ¡Vital! Sin esto, si el test falla no guarda el reporte
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-playwright-report
+          path: playwright-report/
+          retention-days: 7

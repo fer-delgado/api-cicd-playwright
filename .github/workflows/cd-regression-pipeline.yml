@@ -1,55 +1,89 @@
-name: "CI - PR Smoke Gate"
+name: "CD - Full API Regression Pipeline"
 
 on:
-  pull_request:
-    branches: [ main ]
-  push:
-    branches: [ main ]
+  # 1. Ejecución programada (03:00 UTC todos los días)
+  schedule:
+    - cron: '0 3 * * *'
 
-# Si un dev sube 3 commits seguidos en 1 minuto al mismo PR,
-# cancela las ejecuciones viejas y solo corre la más reciente (ahorra minutos de CI)
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # 2. Ejecución manual con parámetros desde la UI de GitHub
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: '¿Qué suite deseas ejecutar?'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - regression
+          - smoke
+      environment:
+        description: 'Ambiente objetivo'
+        required: true
+        default: 'qa'
+        type: choice
+        options:
+          - qa
+          - staging
 
 jobs:
-  smoke-tests:
-    name: "Run @smoke API Tests"
+  # ══════════════════════════════════════════════════
+  # JOB 1: Validar que la API está viva antes de lanzar toda la regresión
+  # ══════════════════════════════════════════════════
+  smoke-gate:
+    name: "Stage 1 - Smoke Health Gate"
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
 
     steps:
-      - name: "1. Descargar el código del repositorio"
-        uses: actions/checkout@v4
-
-      - name: "2. Instalar Node.js y cachear npm"
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: '20'
           cache: 'npm'
-
-      - name: "3. Instalar dependencias exactas (npm ci)"
-        run: npm ci
-
-      - name: "4. Ejecutar Smoke Tests"
+      - run: npm ci
+      - name: "Ejecutar Smoke Gate"
         env:
-          # Mapeamos Variables y Secrets del repositorio al entorno del runner
           BASE_URL: ${{ vars.BASE_URL }}
           BOOKER_USERNAME: ${{ secrets.BOOKER_USERNAME }}
           BOOKER_PASSWORD: ${{ secrets.BOOKER_PASSWORD }}
         run: npm run test:smoke
 
-      - name: "5. Publicar resumen en GitHub Actions"
-        if: always()
-        run: |
-          echo "### ⚡ Smoke API Gate" >> $GITHUB_STEP_SUMMARY
-          echo "- **Branch:** ${{ github.ref_name }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Target API:** ${{ vars.BASE_URL }}" >> $GITHUB_STEP_SUMMARY
+  # ══════════════════════════════════════════════════
+  # JOB 2: Regresión en paralelo (Sharding en 2 runners)
+  # ══════════════════════════════════════════════════
+  regression-sharded:
+    name: "Stage 2 - Regression (Shard ${{ matrix.shard }}/2)"
+    needs: smoke-gate # 👈 No arranca si Stage 1 falla
+    if: ${{ inputs.suite != 'smoke' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
 
-      - name: "6. Guardar reporte HTML como Artifact"
-        if: always() # ¡Vital! Sin esto, si el test falla no guarda el reporte
+    strategy:
+      fail-fast: false # Si falla el shard 1, deja que el shard 2 termine para ver todos los errores
+      matrix:
+        shard: [1, 2]
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - run: npm ci
+
+      - name: "Ejecutar Regresión - Shard ${{ matrix.shard }}/2"
+        env:
+          BASE_URL: ${{ vars.BASE_URL }}
+          BOOKER_USERNAME: ${{ secrets.BOOKER_USERNAME }}
+          BOOKER_PASSWORD: ${{ secrets.BOOKER_PASSWORD }}
+          TARGET_ENV: ${{ inputs.environment || 'qa' }}
+        run: npx playwright test --grep "@regression" --shard=${{ matrix.shard }}/2
+
+      - name: "Subir reporte del Shard ${{ matrix.shard }}"
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: smoke-playwright-report
+          name: regression-report-shard-${{ matrix.shard }}
           path: playwright-report/
-          retention-days: 7
+          retention-days: 14

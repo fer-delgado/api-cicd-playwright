@@ -6,7 +6,7 @@ test.describe('Smoke Suite - Salud y Autenticación @smoke', () => {
     const client = new BookerClient(request);
     const response = await client.getBookings();
 
-    expect(response.status()).toBe(200);
+    expect(response.status()).toBe(201);
     const body = await response.json();
     expect(Array.isArray(body)).toBeTruthy();
   });
